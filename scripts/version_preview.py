@@ -130,6 +130,9 @@ def parse_notice(html: str, t2s: Callable[[str], str] = lambda x: x) -> dict[str
             continue
         if current is not None and current["start"] is None and "招募" in ln and "時間" in ln:
             current["start"], current["end"] = span(ln)
+            pk = re.search(r"(限時招募|特殊招募|常駐招募)", ln)
+            if pk:
+                current["pool"] = pk.group(1)
             continue
         sk = re.match(r"^\d+\.\d+\s*限定時裝\s*[:：]\s*(.+)$", ln)
         if sk and "全新" in major_title:
@@ -156,7 +159,185 @@ def parse_notice(html: str, t2s: Callable[[str], str] = lambda x: x) -> dict[str
         "rerun": reruns,
         "skins": skins,
         "story": story,
+        # 日历保留繁体：插件按「復刻」「限時」「的時裝」这些繁体字判断类型，展示时再转简体
+        "calendar": build_calendar(body, span, new_chars, reruns),
     }
+
+
+def _blocks(body: list[str]) -> list[tuple[str, str, list[str]]]:
+    """公告正文切成（大标题, 小标题, 该小节的行）。没有小节的大标题自己算一块。"""
+    out: list[tuple[str, str, list[str]]] = []
+    major = ""
+    cur: tuple[str, str, list[str]] | None = None
+    for ln in body:
+        mm = re.match(r"^(\d{1,2})\.\s*(\S.*)$", ln)
+        if mm and not re.match(r"^\d+\.\d", ln):
+            major = mm.group(2).strip()
+            cur = (major, major, [])
+            out.append(cur)
+            continue
+        sm = re.match(r"^\d{1,2}\.\d{1,2}\s*(\S.*)$", ln)
+        if sm:
+            cur = (major, sm.group(1).strip(), [])
+            out.append(cur)
+            continue
+        if cur is not None:
+            cur[2].append(ln)
+    return out
+
+
+def merge_calendar(
+    base: dict[str, list[dict[str, Any]]],
+    extra: dict[str, list[dict[str, Any]]] | None,
+    now: datetime,
+    norm: Callable[[str], str] = lambda x: x,
+) -> tuple[dict[str, list[dict[str, Any]]], int]:
+    """把公告整理出的日历条目补进 Blablalink 的日历，返回（合并后的日历, 补进来的条数）。
+
+    官方日历已经有的不补：同分组、开始和结束都在 3 小时以内算同一条
+    （公告按秒写 4:59:59，日历常是 3:59:59 或 22:59:59，差几个小时内都当作一样）；
+    卡池还要求角色名一致。已经结束超过一天的不补。
+    """
+    out = {g: list(v) for g, v in (base or {}).items()}
+    added = 0
+    tol = 3 * 3600
+    cutoff = now.timestamp() - 86400
+
+    def num(v: Any) -> float:
+        try:
+            return float(v or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    def names(it: dict[str, Any]) -> set[str]:
+        return {norm(str((c or {}).get("name") or "")) for c in it.get("characters") or []}
+
+    def same_kind(a: dict[str, Any], b: dict[str, Any]) -> bool:
+        ta, tb = str(a.get("type") or "").lower(), str(b.get("type") or "").lower()
+        if group == "character_gacha":
+            return bool(names(a) & names(b))
+        if group == "raid":  # 日历里协同作战 / 单人突击的类型名不一定和这里一样，按关键词比
+            keys = ("coop", "solo", "union", "guild")
+            return any(k in ta and k in tb for k in keys) or ta == tb
+        return ta == tb
+
+    for group, items in (extra or {}).items():
+        base_items = list(out.get(group) or [])  # 只和官方日历原有的比，公告条目之间不互相判重
+        have = out.setdefault(group, [])
+        for it in items or []:
+            st, en = num(it.get("start_time")), num(it.get("end_time"))
+            if en <= cutoff:
+                continue
+            dup = any(
+                abs(num(h.get("end_time")) - en) <= tol
+                and not (st and num(h.get("start_time")) and abs(num(h.get("start_time")) - st) > tol)
+                and same_kind(it, h)
+                for h in base_items
+            )
+            if not dup:
+                have.append({**it, "from_notice": True})
+                added += 1
+    return out, added
+
+
+def _ts(dt: datetime | None) -> int:
+    return int(dt.timestamp()) if dt else 0
+
+
+def build_calendar(
+    body: list[str],
+    span: Callable[[str], tuple[datetime | None, datetime | None]],
+    new_chars: list[dict[str, Any]],
+    reruns: list[dict[str, Any]],
+) -> dict[str, list[dict[str, Any]]]:
+    """把版本公告整理成和 Blablalink 活动日历（GetCalendarDetail）一样的分组和字段。
+
+    字段：type / name / start_time / end_time（Unix 秒），卡池带 characters，
+    时装类带 description（「角色的時裝」）和 costume_name，插件按原来的逻辑直接读。
+    只收有结束时间的条目；竞技场、模拟室、商店重新上架、礼包不收（日历里也没有或插件不用）。
+    """
+    cal: dict[str, list[dict[str, Any]]] = {
+        "character_gacha": [], "skin_gacha": [], "version_event": [], "raid": [],
+    }
+    flat = re.sub(r"\s+", " ", "\n".join(body))
+
+    def item(kind: str, name: str, start: datetime | None, end: datetime | None, **extra: Any) -> dict[str, Any]:
+        return {"type": kind, "name": name, "start_time": _ts(start), "end_time": _ts(end), **extra}
+
+    # 卡池：每个角色一条
+    for chars, rerun in ((new_chars, False), (reruns, True)):
+        for c in chars:
+            if not c.get("end"):
+                continue
+            kind = c.get("pool") or "限時招募"
+            cal["character_gacha"].append(item(
+                "PickupGachaEvent", kind + ("復刻" if rerun else ""), c.get("start"), c.get("end"),
+                characters=[{"name": c["name"]}],
+            ))
+
+    def costume_of(name: str, text: str) -> tuple[str, str]:
+        """找某个活动 / PASS 送的时装：返回（角色, 时装名）。"""
+        n = re.escape(name).replace(r"\ ", r"\s*")
+        m = re.search(r"【([^】]{1,20})】的限定時裝【([^】]{1,24})】", text)
+        if m:
+            return m.group(1), m.group(2)
+        m = re.search(r"【([^】]{2,40}?)\s*-\s*([^】]{1,24})】可在[^。]{0,40}?" + n, flat, re.I)
+        if m:
+            return m.group(1), m.group(2)
+        m = re.search(n + r"[^。]{0,200}?獲得【([^】]{2,40}?)\s*-\s*([^】]{1,24})】", flat, re.I)
+        if m:
+            return m.group(1), m.group(2)
+        return "", ""
+
+    for major, title, lines in _blocks(body):
+        text = " ".join(lines)
+        first = next((ln for ln in lines if _SPAN_RE.search(ln)), "")
+        start, end = span(first) if first else (None, None)
+        # 协同作战：每个 Boss 一行「【水晶洞穴】：2026年12月4日12:00:00～…」
+        if "協同作戰" in title:
+            for ln in lines:
+                bm = re.match(r"^【([^】]{1,20})】\s*[:：]", ln)
+                if bm and _SPAN_RE.search(ln):
+                    st, en = span(ln)
+                    cal["raid"].append(item("Cooperation", bm.group(1), st, en))
+            continue
+        if end is None:
+            continue
+        if "單人突擊" in title:
+            cal["raid"].append(item("SoloRaid", title, start, end))
+        elif "聯盟突襲" in title:
+            cal["raid"].append(item("UnionRaid", title, start, end))
+        elif title.startswith("時裝抽取"):
+            label = re.sub(r"^時裝抽取\s*[:：]\s*", "", title)
+            who, _, skin = label.rpartition(" - ")
+            cal["skin_gacha"].append(item(
+                "BoxGachaEvent", "時裝抽取", start, end,
+                description=f"{who}的時裝" if who else "", costume_name=skin or label,
+            ))
+        elif re.search(r"PASS", title, re.I) and ("商品" in major or "PASS" in major.upper()):
+            kind = "SeasonPass" if re.search(r"mission\s*pass", title, re.I) else "EventPass"
+            who, skin = costume_of(title, text)
+            cal["skin_gacha"].append(item(
+                kind, title, start, end,
+                description=f"{who}的時裝" if who else "", costume_name=skin,
+            ))
+        elif re.search(r"劇情活動", title):
+            name = re.sub(r"^.*?劇情活動\s*[:：]\s*", "", title)
+            cal["version_event"].append(item("FieldHubEvent", name, start, end))
+        elif re.search(r"簽到|login", title, re.I):
+            name = re.sub(r"^.*?(?:簽到活動|Login活動)\s*[-–—:：]?\s*", "", title).strip() or title
+            who, skin = costume_of(name, text)
+            if skin:
+                cal["skin_gacha"].append(item(
+                    "LoginEvent", name, start, end, description=f"{who}的時裝", costume_name=skin,
+                ))
+            else:
+                cal["version_event"].append(item("LoginEvent", name, start, end))
+        elif title.startswith("小遊戲"):
+            # FULL BURST DAY、Daily Bonus 这类小加成官方日历也不收，这里只补小游戏
+            name = re.sub(r"^小遊戲\s*[:：]\s*", "", title).strip()
+            cal["version_event"].append(item("MiniGame", f"小遊戲 {name}", start, end))
+    return cal
 
 
 def _ser(v: Any) -> Any:
@@ -296,7 +477,10 @@ class VersionPreview:
             self.state["last_id"] = int(data["last_id"])  # 以镜像为准，不取 max，镜像纠错后本地也跟着改
         n = data.get("notice")
         if n:
-            self.state["notice"] = _t2s_deep(n, self.t2s)
+            cal = n.get("calendar")  # 日历部分保持繁体，见 parse_notice
+            n = _t2s_deep({k: v for k, v in n.items() if k != "calendar"}, self.t2s)
+            n["calendar"] = cal or {}
+            self.state["notice"] = n
         status = await self._mirror_get(client, repo, "status", "status.json")
         try:
             last_ok = float((status or {}).get("last_ok") or 0)
@@ -373,13 +557,24 @@ def md(dt: datetime) -> str:
     return f"{dt.month}/{dt.day} {dt:%H:%M}"
 
 
-def preview_rows(n: dict[str, Any], now: datetime, skip_names: set[str] | None = None) -> list[dict[str, str]]:
-    """拼成卡片的行：[{tag, text, when}]，时间已经是上海时间。"""
+def preview_rows(
+    n: dict[str, Any],
+    now: datetime,
+    skip_names: set[str] | None = None,
+    only_maint: bool = False,
+) -> list[dict[str, str]]:
+    """拼成卡片的行：[{tag, text, when}]，时间已经是上海时间。
+
+    only_maint：公告已经并进活动日历时，卡池 / 剧情 / 时装会出现在「即将开始」「UP 角色」里，
+    这里只留停服维护一行，避免重复。
+    """
     skip = skip_names or set()
     rows: list[dict[str, str]] = []
     ms, me = n.get("maint_start"), n.get("maint_end")
     if ms and me and now < me:
         rows.append({"tag": "维护", "text": "版本更新停服维护", "when": f"{md(ms)}–{me:%H:%M}"})
+    if only_maint:
+        return rows
 
     def chars(items: list[dict[str, Any]], tag: str) -> None:
         names = [c for c in items if c["name"] not in skip]
