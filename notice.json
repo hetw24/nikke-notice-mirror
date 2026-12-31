@@ -114,10 +114,23 @@
      "end_time": 1800475140
     }
    ],
-   "raid": []
+   "raid": [
+    {
+     "type": "RaidRushEvent",
+     "name": "突擊狂潮",
+     "start_time": 1798707600,
+     "end_time": 1801079940
+    },
+    {
+     "type": "Cooperation",
+     "name": "協同作戰",
+     "start_time": 1798772400,
+     "end_time": 1798988340
+    }
+   ]
   },
   "id": 255
  },
  "heartbeat": 1798684418,
- "updated_at": 1798687128
+ "updated_at": 1798692756
 }
