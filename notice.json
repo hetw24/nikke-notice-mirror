@@ -1,16 +1,12 @@
 {
- "last_id": 255,
+ "last_id": 257,
  "notice": {
   "title": "12月31日版本更新公告",
   "published": {
    "__ts__": 1798387200
   },
-  "maint_start": {
-   "__ts__": 1798682400
-  },
-  "maint_end": {
-   "__ts__": 1798707600
-  },
+  "maint_start": null,
+  "maint_end": null,
   "new": [
    {
     "name": "桃樂絲：女神",
@@ -42,9 +38,7 @@
   ],
   "story": {
    "name": "FAIRY TALE'S END",
-   "start": {
-    "__ts__": 1798707600
-   },
+   "start": null,
    "end": {
     "__ts__": 1800475140
    }
@@ -104,13 +98,13 @@
     {
      "type": "FieldHubEvent",
      "name": "FAIRY TALE'S END",
-     "start_time": 1798707600,
+     "start_time": 0,
      "end_time": 1800475140
     },
     {
      "type": "LoginEvent",
      "name": "SCHEDULE IN THE ARK",
-     "start_time": 1798707600,
+     "start_time": 0,
      "end_time": 1800475140
     }
    ],
@@ -118,7 +112,7 @@
     {
      "type": "RaidRushEvent",
      "name": "突擊狂潮",
-     "start_time": 1798707600,
+     "start_time": 0,
      "end_time": 1801079940
     },
     {
@@ -132,5 +126,5 @@
   "id": 255
  },
  "heartbeat": 1798684418,
- "updated_at": 1798692756
+ "updated_at": 1798710571
 }
