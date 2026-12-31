@@ -27,7 +27,6 @@ LINK_RE = re.compile(r"nikke\.hotcool\.tw/News_detail-(\d+)")
 SEED_ID = 255           # 已知的最新版本公告编号（12/31 更新），没有状态文件时从这里开始
 PROBE_AHEAD = 4         # 每次往后试几个编号
 KEEP_AFTER_HOURS = 24   # 维护结束后再显示多久（之后由官方日历接手）
-MIRROR_WORKFLOW = "mirror.yml"          # 镜像仓库里的 Actions 工作流文件名
 MIRROR_FILE = "notice.json"             # 镜像仓库里的数据文件
 MIRROR_MAX_AGE = timedelta(hours=3)     # 镜像超过这么久没成功跑过，就改走直连 / 代理
 
@@ -239,7 +238,7 @@ class VersionPreview:
         """按「GitHub 镜像 → 直连官网 → 代理」依次尝试，前一种可用就不再往下走。
 
         client 是插件自己的 httpx.AsyncClient；hint_texts 是官方论坛帖子的正文，
-        用来拿公告编号和维护时间。返回这次用的来源：mirror / direct / proxy / none / skip。
+        用来拿公告编号和维护时间。返回这次用的来源：mirror / direct / proxy / mirror-stale / none / skip。
         """
         if time.time() - float(self.state.get("checked") or 0) < min_gap:
             return "skip"
@@ -256,42 +255,55 @@ class VersionPreview:
                         source = "proxy"
                 finally:
                     await pc.aclose()
+        if source == "none" and self.state.get("mirror_last_ok"):
+            source = "mirror-stale"  # 镜像数据读到了，但 Actions 超过 3 小时没成功跑过，直连 / 代理也不通
         self._fill_maint(hint_texts)
         self.state["checked"] = time.time()
         self.state["source"] = source
         self._save()
         return source
 
+    async def _mirror_get(self, client: Any, repo: str, branch: str, path: str) -> Any:
+        """读镜像仓库里的文件：先 raw.githubusercontent.com，再 jsDelivr。
+
+        不走 api.github.com：容器的出口是共享云 IP，匿名额度经常被别人用光（403 rate limit）。
+        raw 有约 5 分钟缓存，jsDelivr 对分支最长缓存 12 小时，所以 jsDelivr 只当兜底。
+        """
+        urls = (
+            f"https://raw.githubusercontent.com/{repo}/{branch}/{path}",
+            f"https://cdn.jsdelivr.net/gh/{repo}@{branch}/{path}",
+        )
+        for url in urls:
+            try:
+                r = await client.get(url, timeout=10)
+                if r.status_code == 200:
+                    return json.loads(r.text)
+            except Exception:
+                continue
+        return None
+
     async def _from_mirror(self, client: Any, repo: str) -> bool:
-        """读 GitHub 镜像仓库。最近一次 Actions 成功运行超过 MIRROR_MAX_AGE 就算镜像坏了。"""
-        api = f"https://api.github.com/repos/{repo}"
-        headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
-        try:
-            r = await client.get(
-                f"{api}/actions/workflows/{MIRROR_WORKFLOW}/runs",
-                params={"per_page": 1, "status": "success"},
-                headers=headers, timeout=10,
-            )
-            runs = r.json().get("workflow_runs") or [] if r.status_code == 200 else []
-            if not runs:
-                return False
-            last_ok = datetime.fromisoformat(str(runs[0]["updated_at"]).replace("Z", "+00:00"))
-            if datetime.now(timezone.utc) - last_ok > MIRROR_MAX_AGE:
-                return False
-            r = await client.get(
-                f"{api}/contents/{MIRROR_FILE}",
-                headers={**headers, "Accept": "application/vnd.github.raw+json"}, timeout=10,
-            )
-            if r.status_code != 200:
-                return False
-            data = _de(json.loads(r.text))
-        except Exception:
+        """读 GitHub 镜像。能读到 notice.json 就先用上；返回值表示镜像是否健康。
+
+        健康 = status 分支的 last_ok 在 MIRROR_MAX_AGE 以内（Actions 每次成功运行都会强推这个分支）。
+        不健康时 refresh 会再试直连 / 代理补一次，但已经读到的镜像数据照样保留。
+        """
+        data = await self._mirror_get(client, repo, "main", MIRROR_FILE)
+        if not isinstance(data, dict):
             return False
+        data = _de(data)
         if data.get("last_id"):
-            self.state["last_id"] = max(int(data["last_id"]), int(self.state.get("last_id") or 0))
+            self.state["last_id"] = int(data["last_id"])  # 以镜像为准，不取 max，镜像纠错后本地也跟着改
         n = data.get("notice")
-        self.state["notice"] = _t2s_deep(n, self.t2s) if n else self.state.get("notice")
-        return True
+        if n:
+            self.state["notice"] = _t2s_deep(n, self.t2s)
+        status = await self._mirror_get(client, repo, "status", "status.json")
+        try:
+            last_ok = float((status or {}).get("last_ok") or 0)
+        except (TypeError, ValueError):
+            last_ok = 0
+        self.state["mirror_last_ok"] = last_ok
+        return time.time() - last_ok <= MIRROR_MAX_AGE.total_seconds()
 
     async def _probe(self, client: Any, hint_texts: list[str] | None) -> bool:
         """直接探官网编号。连不上或被 403 拦掉返回 False。"""
