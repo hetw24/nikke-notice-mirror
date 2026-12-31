@@ -55,6 +55,18 @@ def _plain(html: str) -> list[str]:
     return [ln.strip() for ln in s.split("\n") if ln.strip()]
 
 
+def notice_title(html: str) -> str:
+    """官网公告页的标题；不是公告页（跳转页、空模板、拦截页）返回空串。"""
+    lines = _plain(html)
+    try:
+        i = lines.index("BACK")
+    except ValueError:
+        return ""
+    if i + 2 >= len(lines) or not re.match(r"^\d{4}\.\d{2}\.\d{2}$", lines[i + 2]):
+        return ""  # 真公告的标题下一行是发布日期「2026.12.28」
+    return lines[i + 1]
+
+
 def parse_notice(html: str, t2s: Callable[[str], str] = lambda x: x) -> dict[str, Any] | None:
     """解析一篇官网公告；不是版本更新公告时返回 None。时间都是上海时间。"""
     lines = _plain(html)
@@ -204,6 +216,7 @@ class VersionPreview:
         self.path = Path(state_path)
         self.t2s = t2s
         self.state: dict[str, Any] = {"last_id": SEED_ID, "notice": None, "checked": 0}
+        self.seen: list[tuple[int, int, str]] = []  # 本次探测过的（编号, 状态码, 标题），方便排查
         try:
             self.state.update(_de(json.loads(self.path.read_text(encoding="utf-8"))))
         except Exception:
@@ -297,7 +310,10 @@ class VersionPreview:
                 return False
             if r.status_code == 403:
                 return False
-            if r.status_code != 200:
+            title = notice_title(r.text) if r.status_code == 200 else ""
+            self.seen.append((nid, r.status_code, title))
+            if not title:
+                # 302 跳到列表页，或者 200 但不是公告页（有的地区对不存在的编号也回 200）
                 miss += 1
                 if miss >= 2 and nid not in ids:
                     break
