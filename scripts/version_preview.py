@@ -205,9 +205,10 @@ def merge_calendar(
 
     def num(v: Any) -> float:
         try:
-            return float(v or 0)
+            n = float(v or 0)
         except (TypeError, ValueError):
             return 0.0
+        return n / 1000 if n > 1e12 else n  # 统一成秒：官方日历 / 公告任一边写成毫秒都按同一条算
 
     def names(it: dict[str, Any]) -> set[str]:
         return {norm(str((c or {}).get("name") or "")) for c in it.get("characters") or []}
@@ -217,7 +218,7 @@ def merge_calendar(
         if group == "character_gacha":
             return bool(names(a) & names(b))
         if group == "raid":  # 日历里协同作战 / 单人突击的类型名不一定和这里一样，按关键词比
-            keys = ("coop", "solo", "union", "guild")
+            keys = ("coop", "solo", "union", "guild", "rush")
             return any(k in ta and k in tb for k in keys) or ta == tb
         return ta == tb
 
@@ -295,15 +296,23 @@ def build_calendar(
         start, end = span(first) if first else (None, None)
         # 协同作战：每个 Boss 一行「【水晶洞穴】：2026年12月4日12:00:00～…」
         if "協同作戰" in title:
+            boss = 0
             for ln in lines:
                 bm = re.match(r"^【([^】]{1,20})】\s*[:：]", ln)
                 if bm and _SPAN_RE.search(ln):
                     st, en = span(ln)
                     cal["raid"].append(item("Cooperation", bm.group(1), st, en))
+                    boss += 1
+            # 现在的公告是整块写一个「活動期間：…」，不再按 BOSS 分行，这时用整块时段
+            if not boss and start and end:
+                cal["raid"].append(item("Cooperation", title, start, end))
             continue
         if end is None:
             continue
-        if "單人突擊" in title:
+        if "突擊狂潮" in title or "Raid Rush" in title:
+            # 突击狂潮（Raid Rush）：结算全年单人突击的限时玩法，期间没有个人突袭和联盟突袭
+            cal["raid"].append(item("RaidRushEvent", "突擊狂潮", start, end))
+        elif "單人突擊" in title:
             cal["raid"].append(item("SoloRaid", title, start, end))
         elif "聯盟突襲" in title:
             cal["raid"].append(item("UnionRaid", title, start, end))
@@ -395,7 +404,7 @@ class VersionPreview:
     def __init__(self, state_path: Path, t2s: Callable[[str], str] = lambda x: x):
         self.path = Path(state_path)
         self.t2s = t2s
-        self.state: dict[str, Any] = {"last_id": SEED_ID, "notice": None, "checked": 0}
+        self.state: dict[str, Any] = {"last_id": SEED_ID, "notice": None, "checked": 0, "rush": []}
         self.seen: list[tuple[int, int, str]] = []  # 本次探测过的（编号, 状态码, 标题），方便排查
         try:
             self.state.update(_de(json.loads(self.path.read_text(encoding="utf-8"))))
@@ -481,6 +490,7 @@ class VersionPreview:
             n = _t2s_deep({k: v for k, v in n.items() if k != "calendar"}, self.t2s)
             n["calendar"] = cal or {}
             self.state["notice"] = n
+            self._remember_rush(n)
         status = await self._mirror_get(client, repo, "status", "status.json")
         try:
             last_ok = float((status or {}).get("last_ok") or 0)
@@ -520,6 +530,7 @@ class VersionPreview:
             if notice:
                 notice["id"] = nid
                 self.state["notice"] = notice
+                self._remember_rush(notice)
         return True
 
     def _fill_maint(self, hint_texts: list[str] | None) -> None:
@@ -539,6 +550,52 @@ class VersionPreview:
                     int(y2 or y), int(mo2 or mo), int(d2 or d), int(h2), int(mi2), tzinfo=tz
                 ).astimezone(CN_TZ)
                 return
+
+    def _remember_rush(self, notice: dict[str, Any] | None) -> None:
+        """把公告里的「突擊狂潮」时段记进状态。
+
+        公告维护结束后只留 24 小时，可突击狂潮要开一个月；单独记下来，
+        公告过期后玩法条还能一直挂到它结束。
+        """
+        cal = (notice or {}).get("calendar") or {}
+        found: list[list[int]] = []
+        for it in cal.get("raid") or []:
+            if not isinstance(it, dict) or "rush" not in str(it.get("type") or "").lower():
+                continue
+            try:
+                st, en = int(it.get("start_time") or 0), int(it.get("end_time") or 0)
+            except (TypeError, ValueError):
+                continue
+            if en > 0:
+                found.append([st, en])
+        if not found:
+            return
+        cutoff = time.time() - 86400
+        cur: list[list[int]] = []
+        for x in self.state.get("rush") or []:
+            try:
+                if int(x[1]) > cutoff:
+                    cur.append([int(x[0]), int(x[1])])
+            except (TypeError, ValueError, IndexError):
+                continue
+        for st, en in found:
+            if not any(abs(en - o[1]) <= 3600 for o in cur):
+                cur.append([st, en])
+        self.state["rush"] = cur
+
+    def rush(self, now: datetime | None = None) -> list[tuple[datetime, datetime]]:
+        """记下的突击狂潮时段（公告过期后仍保留）；结束超过一天的不再给。"""
+        now = now or datetime.now(CN_TZ)
+        cutoff = now.timestamp() - 86400
+        out: list[tuple[datetime, datetime]] = []
+        for x in self.state.get("rush") or []:
+            try:
+                st, en = int(x[0]), int(x[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if en > cutoff:
+                out.append((datetime.fromtimestamp(st, CN_TZ), datetime.fromtimestamp(en, CN_TZ)))
+        return out
 
     def current(self, now: datetime | None = None) -> dict[str, Any] | None:
         """还没更新、或者刚更新完 KEEP_AFTER_HOURS 小时内的版本公告；否则 None。"""
