@@ -28,3 +28,17 @@ jobs:
             git commit -m "notice: $(date -u +%F' '%H:%M) UTC"
             git push
           fi
+      - name: status
+        # 每次成功运行都把时间戳强推到单独的 status 分支（只保留一个提交），main 的历史不受影响
+        run: |
+          ts=$(date -u +%s)
+          last_id=$(python -c "import json;print(json.load(open('notice.json'))['last_id'])")
+          d=$(mktemp -d)
+          printf '{"last_ok": %s, "last_id": %s, "run_id": %s}\n' "$ts" "$last_id" "${{ github.run_id }}" > "$d/status.json"
+          cd "$d"
+          git init -q -b status
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add status.json
+          git commit -qm "status $(date -u +%F' '%H:%M) UTC"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" status
