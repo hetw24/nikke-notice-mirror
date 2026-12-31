@@ -19,7 +19,8 @@
     },
     "end": {
      "__ts__": 1800561540
-    }
+    },
+    "pool": "特殊招募"
    }
   ],
   "rerun": [
@@ -30,7 +31,8 @@
     },
     "end": {
      "__ts__": 1800561540
-    }
+    },
+    "pool": "特殊招募"
    }
   ],
   "skins": [
@@ -47,8 +49,75 @@
     "__ts__": 1800475140
    }
   },
+  "calendar": {
+   "character_gacha": [
+    {
+     "type": "PickupGachaEvent",
+     "name": "特殊招募",
+     "start_time": 1798729200,
+     "end_time": 1800561540,
+     "characters": [
+      {
+       "name": "桃樂絲：女神"
+      }
+     ]
+    },
+    {
+     "type": "PickupGachaEvent",
+     "name": "特殊招募復刻",
+     "start_time": 1798729200,
+     "end_time": 1800561540,
+     "characters": [
+      {
+       "name": "白雪公主：重型武裝"
+      }
+     ]
+    }
+   ],
+   "skin_gacha": [
+    {
+     "type": "BoxGachaEvent",
+     "name": "時裝抽取",
+     "start_time": 1798729200,
+     "end_time": 1800561540,
+     "description": "桃樂絲：女神的時裝",
+     "costume_name": "勝利女神"
+    },
+    {
+     "type": "EventPass",
+     "name": "WHITE MOMENT PASS",
+     "start_time": 1798729200,
+     "end_time": 1800561540,
+     "description": "白鶴的時裝",
+     "costume_name": "純白時光"
+    },
+    {
+     "type": "SeasonPass",
+     "name": "1月Mission Pass",
+     "start_time": 1798729200,
+     "end_time": 1801407540,
+     "description": "德雷克：終極反派的時裝",
+     "costume_name": "魔界霸主"
+    }
+   ],
+   "version_event": [
+    {
+     "type": "FieldHubEvent",
+     "name": "FAIRY TALE'S END",
+     "start_time": 1798707600,
+     "end_time": 1800475140
+    },
+    {
+     "type": "LoginEvent",
+     "name": "SCHEDULE IN THE ARK",
+     "start_time": 1798707600,
+     "end_time": 1800475140
+    }
+   ],
+   "raid": []
+  },
   "id": 255
  },
  "heartbeat": 1798684418,
- "updated_at": 1798685326
+ "updated_at": 1798687128
 }
